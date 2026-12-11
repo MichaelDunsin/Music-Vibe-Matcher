@@ -12,43 +12,36 @@ const location = useLocation();
   const basePath = "/" + location.pathname.split("/")[1];
 const { emotion, setEmotion, setEndTracks, setError } = useStore();
 
-const HandleSubmit = async (text) => {
-  const response = await fetch('https://music-vibe-matcher.vercel.app/api/mood', { // note that during production, this url would change to the url of my project https://my-backend.onrender.com/api/mood and in development, it would be the url of my localhost/api
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-    sentence: text
-  }),
-  });
+const handleSubmit = async () => {
+  const sentence = emotion.trim();
+  if (!sentence) return;
 
-  if (!response.ok) {
-    setError(true)
-    throw new Error('Mood API error');
+  setEndTracks(false);
+  setError(false);
+  navigate("/songs");
+
+  try {
+    const moodResponse = await fetch("/api/mood", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sentence }),
+    });
+    if (!moodResponse.ok) throw new Error("Mood API error");
+
+    const { emotions } = await moodResponse.json();
+    const songsResponse = await fetch("/api/spotify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ emotions: emotions.labels }),
+    });
+    if (!songsResponse.ok) throw new Error("Spotify API error");
+
+    const { EndTracks } = await songsResponse.json();
+    if (!Array.isArray(EndTracks)) throw new Error("Invalid Spotify response");
+    setEndTracks(EndTracks);
+  } catch {
+    setError(true);
   }
-
-  const data = await response.json();
-  // data.emotions is an array of {label, score}
-fetchSongs(data.emotions.labels)
-}
-
-const fetchSongs = async (text) => {
-  const res = await fetch('https://music-vibe-matcher.vercel.app/api/spotify', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ emotions: text }),
-  });
-
-  if (!res.ok) {
-     setError(true)
-    throw new Error('Spotify API error');
-  }
-
-  const data = await res.json();
-  const tracks = data.EndTracks
-  console.log(tracks);
-  setEndTracks(tracks) // Use this to display songs
 };
 
 
@@ -111,11 +104,11 @@ return (
               type="text"
               placeholder="I feel..."
               value={emotion}
+              maxLength={500}
                onChange={(e) => setEmotion(e.target.value)}
                 onKeyDown={(e) => {
                 if (e.key === 'Enter' && emotion.trim()) {
-                  HandleSubmit(emotion);
-                  navigate("/songs");
+                  handleSubmit();
                 }
                 }}
               className="w-full h-14 text-sm sm:text-base px-6 bg-gray-800 border-[2px] border-transparent rounded-full focus:border-green-900 focus:outline-none placeholder-gray-400"
@@ -124,10 +117,7 @@ return (
           
           <button
              disabled={!emotion.trim()}
-             onClick={() => { 
-              HandleSubmit(emotion)
-            navigate("/songs")
-            }}
+             onClick={handleSubmit}
             className="w-full h-14 sm:text-lg font-semibold disabled:cursor-not-allowed bg-green-500 hover:bg-green-600 disabled:bg-gray-700 disabled:text-gray-500 rounded-full transition-all duration-200"
           >
             Find My Music

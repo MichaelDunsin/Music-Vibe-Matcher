@@ -1,84 +1,58 @@
-export default async function handler(req, res) {
-    // CORS headers
-  res.setHeader("Access-Control-Allow-Origin", "https://music-vibe-matcher.vercel.app"); // note that during production, the * will change to the url of my project
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+// Keep this route independent of paid inference so the public demo remains usable.
+// We return the same label and score arrays the existing Spotify flow expects.
+const cuesByMood = {
+  happy: /\b(?:happy|joy(?:ful)?|cheerful|upbeat|thrilled|delighted|great day|good mood|on top of the world)\b/g,
+  sad: /\b(?:sad|unhappy|down|depressed|heartbroken|lonely|miserable|cry(?:ing)?|grief|low mood|lost someone)\b/g,
+  angry: /\b(?:angry|furious|mad|frustrated|irritated|annoyed|pissed off|fed up)\b/g,
+  nervous: /\b(?:nervous|anxious|worried|stressed(?: out)?|overwhelmed|scared|uneasy|on edge|burnt out|burned out)\b/g,
+  calm: /\b(?:calm|relax(?:ed|ing)?|chill(?:ing)?|peaceful|serene|sleepy|tired|slow down|wind down|unwind|need a break)\b/g,
+  romantic: /\b(?:romantic|in love|date night|crush|love songs|falling for)\b/g,
+  confident: /\b(?:confident|proud|empowered|fearless|unstoppable|in control|like a boss)\b/g,
+  grateful: /\b(?:grateful|thankful|blessed|appreciative|gratitude)\b/g,
+  energetic: /\b(?:energetic|energy|excited|pumped|hyped|motivated|motivation|workout|gym|danc(?:e|ing)|party|get moving|fired up)\b/g,
+  nostalgic: /\b(?:nostalgic|nostalgia|throwbacks?|old times|good old days|childhood|reminisc(?:e|ing)|miss the old days|looking back)\b/g,
+};
 
-  // Preflight request
-  if (req.method === "OPTIONS") {
-      res.setHeader("Access-Control-Allow-Origin", "https://music-vibe-matcher.vercel.app"); // note that during production, the * will change to the url of my project
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
-    return res.status(200).end();
-  }
+const negation = /\b(?:not|never|no|don't|doesn't|didn't|isn't|aren't|wasn't|can't|cannot|hardly)\b/;
 
-    // Reject anything not POST
-  if (req.method !== 'POST') {
-    return res.status(405).json({ message: 'Only POST requests allowed' });
-  }
+export function matchMood(sentence) {
+  const clauses = sentence.toLowerCase().replaceAll("’", "'")
+    .split(/[,;.!?]|\b(?:but|though|however|although)\b/);
+  const ranked = Object.entries(cuesByMood)
+    .map(([label, cues]) => {
+      const matches = new Set();
+      for (const clause of clauses) {
+        for (const match of clause.matchAll(cues)) {
+          const before = clause.slice(0, match.index).trim().split(/\s+/).slice(-3).join(" ");
+          if (!negation.test(before)) matches.add(match[0]);
+        }
+      }
+      return { label, weight: matches.size };
+    })
+    .filter(({ weight }) => weight > 0)
+    .sort((a, b) => b.weight - a.weight);
 
-  const { sentence } = req.body;
-  if (!sentence) {
-    return res.status(400).json({ message: 'Missing sentence' });
-  }
+  if (!ranked.length) return { labels: ["calm"], scores: [0] };
 
-  try {
-    const response = await fetch("https://router.huggingface.co/hf-inference/models/facebook/bart-large-mnli", {
-      headers: {
-        Authorization: `Bearer ${process.env.HUGGINGFACE_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-        method: "POST",
-      body: JSON.stringify({ inputs: sentence,
-           parameters: {
-      candidate_labels: ["happy", "sad", "angry", "nervous", "calm", "romantic", "confident", "grateful", "energetic"]
-    }
-       }),
-    });
-
-    const data = await response.json();
-
-    function getTopEmotions(labels, scores) {
-  const threshold = 0.15; // Adjust based on how sensitive you want it
-
-  const topEmotions = {
-    labels: [labels[0]],
-    scores: [scores[0]],
+  const top = ranked.filter(({ weight }) => weight === ranked[0].weight).slice(0, 3);
+  const total = ranked.reduce((sum, { weight }) => sum + weight, 0);
+  return {
+    labels: top.map(({ label }) => label),
+    scores: top.map(({ weight }) => weight / total),
   };
-
-  // Compare top scores with next two
-  for (let i = 1; i < 3; i++) {
-    if (scores[i] !== undefined && Math.abs(scores[0] - scores[i]) <= threshold) {
-      topEmotions.labels.push(labels[i]);
-      topEmotions.scores.push(scores[i]);
-    }
-  }
-
-  return topEmotions;
 }
 
-    if (!response.ok || data.error) {
-      return res.status(500).json({ error: data.error || `Hugging Face error ${response.status}` });
-    }
-
-    // Hugging Face's router now returns [{ label, score }, ...] instead of { labels: [...], scores: [...] }.
-    // Support both shapes, sorted by score (highest first).
-    let labels, scores;
-    if (Array.isArray(data)) {
-      const sorted = [...data].sort((a, b) => b.score - a.score);
-      labels = sorted.map(d => d.label);
-      scores = sorted.map(d => d.score);
-    } else if (Array.isArray(data.labels) && Array.isArray(data.scores)) {
-      labels = data.labels;
-      scores = data.scores;
-    } else {
-      return res.status(500).json({ error: 'Unexpected Hugging Face response', details: data });
-    }
-
-    const emotions = getTopEmotions(labels, scores)
-
-    res.status(200).json({ emotions: emotions });
-  } catch (err) {
-    res.status(500).json({ error: 'Server error', details: err.message });
+export default function handler(req, res) {
+  res.setHeader("Cache-Control", "no-store");
+  if (req.method !== "POST") {
+    res.setHeader("Allow", "POST");
+    return res.status(405).json({ message: "Only POST requests allowed" });
   }
+
+  const sentence = req.body?.sentence;
+  if (typeof sentence !== "string" || !sentence.trim() || sentence.length > 500) {
+    return res.status(400).json({ message: "Enter a mood of 1 to 500 characters" });
+  }
+
+  return res.status(200).json({ emotions: matchMood(sentence.trim()) });
 }

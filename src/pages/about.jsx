@@ -58,7 +58,7 @@ const navigate = useNavigate();
             <h2 className="text-xl md:text-2xl font-bold text-green-400 mb-4">How It Works</h2>
             <ul className="text-gray-300 sm:text-base text-sm space-y-2">
               <li>• Express how you feel in natural language</li>
-              <li>• AI analyzes your emotional state</li>
+              <li>• The app looks for moods in the words you use</li>
               <li>• Get personalized song recommendations</li>
               <li>• View tracks and discover new favorites</li>
             </ul>
